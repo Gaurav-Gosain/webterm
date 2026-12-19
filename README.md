@@ -273,7 +273,7 @@ term.attach(
 );
 ```
 
-`reconnecting()` also takes three callbacks for a status line: `onOpen(transport)` after each connection opens, `onRetry(attempt, delayMs)` when it schedules a retry, and `onGiveUp()` when no retry is left. The transport stays attached while it reconnects, so input goes to the new connection.
+`reconnecting()` also takes three callbacks for a status line: `onOpen(transport)` after each connection opens, `onRetry(attempt, delayMs)` when it schedules a retry, and `onGiveUp()` when no retry is left. The transport stays attached while it reconnects, so input goes to the new connection. A first connect that fails is retried the same way. Its `start` resolves when a connection opens and rejects only when no retry is left. A `close()` during a connect also closes the socket that opens later.
 
 For inspection and tests, `reconnecting()` and `fallback()` expose the live transport as `active`, `webSocketTransport` exposes its `socket`, and `webTransportTransport` exposes its stream `writer`.
 
@@ -674,14 +674,14 @@ Build output, measured on the tree at hand with tsup 8 targeting es2022. The sta
 | File | Raw | Gzip | What it is |
 | --- | --- | --- | --- |
 | `dist/index.js` | 134.3 KB | 40.1 KB | ESM core, xterm external |
-| `dist/transport/index.js` | 8.1 KB | 2.3 KB | Both transports and the combinators |
+| `dist/transport/index.js` | 9.0 KB | 2.5 KB | Both transports and the combinators |
 | `dist/vtgl/index.js` | 19.7 KB | 5.7 KB | The vtgl renderer adapter, vtgl itself external |
 | `dist/chrome/index.js` | 13.0 KB | 3.9 KB | The window chrome |
 | `dist/mobile/index.js` | 61.5 KB | 18.7 KB | Touch support: key bar, touch mouse, keyboard-aware layout |
 | `dist/themes/index.js` | 233.7 KB | 38.8 KB | The theme corpus, imported only if asked for |
 | `dist/webterm.css` | 1.3 KB | 0.6 KB | Container, scrollbar, overlay |
 | `dist/chrome.css` | 23.4 KB | 6.8 KB | The frame |
-| `dist/webterm.standalone.global.js` | 930.4 KB | 256.4 KB | Everything inlined for a script tag: xterm, all five addons, the transports and touch support |
+| `dist/webterm.standalone.global.js` | 930.8 KB | 256.5 KB | Everything inlined for a script tag: xterm, all five addons, the transports and touch support |
 | `dist/webterm-vtgl.standalone.global.js` | 924.5 KB | 372.3 KB | The vtgl renderer for a script tag, with vtgl, its HarfBuzz wasm and font |
 | `dist/webterm-chrome.standalone.global.js` | 8.6 KB | 3.2 KB | The frame, for a script tag |
 <!-- sizes:end -->

@@ -12,6 +12,11 @@ import type { Transport, TransportSink } from '../types.js';
  */
 export function fallback(...transports: Transport[]): Transport & { readonly active: Transport | undefined } {
   let active: Transport | undefined;
+  // The candidate whose start is in flight, and whether close() came first.
+  // A close during a connect must close that candidate and end the loop, or
+  // the socket it opens later stays open with no reader.
+  let trying: Transport | undefined;
+  let closed = false;
 
   return {
     get name() {
@@ -24,13 +29,22 @@ export function fallback(...transports: Transport[]): Transport & { readonly act
     },
 
     async start(sink: TransportSink) {
+      closed = false;
       const errors: string[] = [];
       for (const candidate of transports) {
+        if (closed) break;
+        trying = candidate;
         try {
           await candidate.start(sink);
+          trying = undefined;
+          if (closed) {
+            candidate.close();
+            break;
+          }
           active = candidate;
           return;
         } catch (error) {
+          trying = undefined;
           errors.push(`${candidate.name ?? 'transport'}: ${String(error)}`);
           try {
             candidate.close();
@@ -39,6 +53,7 @@ export function fallback(...transports: Transport[]): Transport & { readonly act
           }
         }
       }
+      if (closed) throw new Error('the transport was closed while it connected');
       throw new Error(`every transport failed\n${errors.join('\n')}`);
     },
 
@@ -47,8 +62,14 @@ export function fallback(...transports: Transport[]): Transport & { readonly act
     },
 
     close() {
-      active?.close();
-      active = undefined;
+      closed = true;
+      try {
+        trying?.close();
+      } finally {
+        trying = undefined;
+        active?.close();
+        active = undefined;
+      }
     },
   };
 }
@@ -69,6 +90,9 @@ export interface ReconnectOptions {
 /**
  * Reconnect with exponential backoff, rebuilding the transport each time
  * through the factory so a stateful one is not reused after a close.
+ *
+ * A first connect that fails is retried the same way. `start` resolves when
+ * a connection opens, or at close, and rejects only when no retry is left.
  */
 export function reconnecting(
   factory: () => Transport,
@@ -84,6 +108,9 @@ export function reconnecting(
   let stopped = false;
   let gaveUp = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  // The pending start(), settled by the first open, close() or the give-up.
+  let first: { resolve: () => void; reject: (error: unknown) => void } | undefined;
+  let lastError: unknown;
 
   async function connect(sink: TransportSink): Promise<void> {
     const transport = factory();
@@ -117,10 +144,20 @@ export function reconnecting(
       // open also fires onclose after it, and acting on that as well would
       // schedule a second attempt next to the one the caller schedules.
       ended = true;
+      lastError = error;
       throw error;
     }
+    if (stopped || active !== transport) {
+      // close() or a newer start() came while this one connected. Nothing
+      // reads this connection, so it must not stay open.
+      ended = true;
+      transport.close();
+      return;
+    }
     attempts = 0;
-    if (!stopped && active === transport) options.onOpen?.(transport);
+    options.onOpen?.(transport);
+    first?.resolve();
+    first = undefined;
   }
 
   function schedule(sink: TransportSink): void {
@@ -134,6 +171,8 @@ export function reconnecting(
         gaveUp = true;
         options.onGiveUp?.();
       }
+      first?.reject(lastError ?? new Error('every attempt to connect failed'));
+      first = undefined;
       return;
     }
     const wait = Math.min(delayMs * Math.pow(factor, attempts), maxDelayMs);
@@ -160,7 +199,12 @@ export function reconnecting(
       stopped = false;
       gaveUp = false;
       attempts = 0;
-      return connect(sink);
+      lastError = undefined;
+      first?.resolve();
+      return new Promise<void>((resolve, reject) => {
+        first = { resolve, reject };
+        connect(sink).catch(() => schedule(sink));
+      });
     },
 
     send(bytes: Uint8Array) {
@@ -171,6 +215,8 @@ export function reconnecting(
       stopped = true;
       if (timer) clearTimeout(timer);
       timer = undefined;
+      first?.resolve();
+      first = undefined;
       active?.close();
       active = undefined;
     },

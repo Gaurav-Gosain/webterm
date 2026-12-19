@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 
-import { reconnecting } from '../../src/transport/combinators.ts';
+import { fallback, reconnecting } from '../../src/transport/combinators.ts';
 import { webSocketTransport } from '../../src/transport/websocket.ts';
 import { lengthPrefixCodec, webTransportTransport } from '../../src/transport/webtransport.ts';
 import type { Transport, TransportSink } from '../../src/types.ts';
@@ -411,4 +411,144 @@ test('a WebSocket that never opens is a rejected start, never a close', async ()
   } finally {
     globals.WebSocket = saved;
   }
+});
+
+// ---- close during a connect, and a failed first connect ----
+
+/** A transport whose start waits until the test opens or fails it. */
+function gatedTransport(name: string) {
+  let open!: () => void;
+  let fail!: (e: Error) => void;
+  const t = {
+    name,
+    started: false,
+    closedByUs: false,
+    sink: undefined as TransportSink | undefined,
+    start(sink: TransportSink) {
+      t.started = true;
+      t.sink = sink;
+      return new Promise<void>((resolve, reject) => {
+        open = resolve;
+        fail = reject;
+      });
+    },
+    send() {},
+    close() {
+      t.closedByUs = true;
+    },
+    open: () => open(),
+    fail: (e: Error) => fail(e),
+  };
+  return t;
+}
+
+test('fallback closes the candidate that opens after close', async () => {
+  const ws = gatedTransport('ws');
+  const f = fallback(ws);
+  const started = Promise.resolve(f.start(recordingSink().sink));
+  f.close();
+  ws.open();
+  await assert.rejects(started);
+  assert.equal(ws.closedByUs, true, 'the socket that opened after close is still open');
+  assert.equal(f.active, undefined);
+});
+
+test('fallback tries no further candidate after close', async () => {
+  const wt = gatedTransport('wt');
+  const ws = gatedTransport('ws');
+  const f = fallback(wt, ws);
+  const started = Promise.resolve(f.start(recordingSink().sink));
+  f.close();
+  wt.fail(new Error('refused'));
+  await settle();
+  assert.equal(ws.started, false, 'the fallback went on to the next candidate after close');
+  if (ws.started) ws.fail(new Error('test over'));
+  await assert.rejects(started);
+});
+
+test('reconnecting closes a connection that opens after close', async () => {
+  const made: ReturnType<typeof gatedTransport>[] = [];
+  const opened: string[] = [];
+  const transport = reconnecting(() => {
+    const t = gatedTransport(`t${made.length}`);
+    made.push(t);
+    return fallback(t);
+  }, { delayMs: 10, onOpen: (t) => opened.push(t.name ?? '') });
+  const started = Promise.resolve(transport.start(recordingSink().sink));
+  transport.close();
+  made[0]!.open();
+  await started;
+  await settle();
+  assert.equal(made[0]!.closedByUs, true);
+  assert.deepEqual(opened, []);
+  mock.timers.tick(1000);
+  await settle();
+  assert.equal(made.length, 1);
+});
+
+/**
+ * Transports that fail to open until index ok, as real ones do: the start
+ * rejects and no close follows (see the WebSocket and WebTransport tests above).
+ */
+function failingFactory(ok: number) {
+  const made: Transport[] = [];
+  const factory = (): Transport => {
+    const index = made.length;
+    const t: Transport = {
+      name: `fake${index}`,
+      async start() {
+        if (index < ok) throw new Error('failed to open');
+      },
+      send() {},
+      close() {},
+    };
+    made.push(t);
+    return t;
+  };
+  return { made, factory };
+}
+
+test('a failed first connect is retried with backoff', async () => {
+  const { made, factory } = failingFactory(2);
+  const events: string[] = [];
+  const transport = reconnecting(factory, {
+    delayMs: 10,
+    factor: 2,
+    onOpen: (t) => events.push(`open ${t.name}`),
+    onRetry: (attempt, wait) => events.push(`retry ${attempt} ${wait}`),
+  });
+  let settled = '';
+  Promise.resolve(transport.start(recordingSink().sink)).then(() => (settled = 'resolved'), () => (settled = 'rejected'));
+  await settle();
+  assert.deepEqual(events, ['retry 1 10'], 'no retry after the first connect failed');
+  assert.equal(settled, '', 'start settles only when a connection opens or the retries end');
+  for (let i = 0; i < 10; i++) {
+    mock.timers.tick(10);
+    await settle();
+  }
+  assert.deepEqual(events, ['retry 1 10', 'retry 2 20', 'open fake2']);
+  assert.equal(made.length, 3);
+  assert.equal(settled, 'resolved');
+  transport.close();
+});
+
+test('a first connect that never succeeds gives up and rejects start', async () => {
+  const { made, factory } = failingFactory(Infinity);
+  const events: string[] = [];
+  const transport = reconnecting(factory, {
+    delayMs: 10,
+    factor: 1,
+    maxAttempts: 2,
+    onRetry: (attempt) => events.push(`retry ${attempt}`),
+    onGiveUp: () => events.push('give up'),
+  });
+  const started = Promise.resolve(transport.start(recordingSink().sink));
+  const outcome = started.then(() => 'resolved', (e: Error) => e.message);
+  for (let i = 0; i < 10; i++) {
+    mock.timers.tick(10);
+    await settle();
+  }
+  assert.deepEqual(events, ['retry 1', 'retry 2', 'give up']);
+  assert.equal(made.length, 3);
+  assert.match(await outcome, /failed to open/);
 });
