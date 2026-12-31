@@ -116,7 +116,7 @@ export class WorkerTerm {
       this.cw = m.cw; this.ch = m.ch; this.renderer = m.renderer;
       this.canvas.style.width = `${(this.cols * m.cw) / this.dpr}px`;
       this.canvas.style.height = `${(this.rows * m.ch) / this.dpr}px`;
-      if (this.opts.input !== false) this.input = attachInput(this.canvas.parentElement, this.canvas, (msg) => this.worker.postMessage(msg), { cell: () => ({ cw: this.cw / this.dpr, ch: this.ch / this.dpr }), onKey: (ev) => this.opts.onKey?.(ev), keyFilter: (ev) => (this.opts.keyFilter ? this.opts.keyFilter(ev) : ev), textFilter: (t) => (this.opts.textFilter ? this.opts.textFilter(t) : t), onTap: () => this.opts.onTap?.(), longPressMs: this.opts.longPressMs, slopPx: this.opts.slopPx, preeditStyle: { font: `${this.opts.fontSize ?? 14}px ${JSON.stringify(this.opts.fontFamily || 'monospace')}, monospace`, color: '#fff', background: 'rgba(0,0,0,0.8)' } });
+      if (this.opts.input !== false) this.input = attachInput(this.canvas.parentElement, this.canvas, (msg) => this.worker.postMessage(msg), { ctrlV: this.opts.ctrlV, cell: () => ({ cw: this.cw / this.dpr, ch: this.ch / this.dpr }), onKey: (ev) => this.opts.onKey?.(ev), keyFilter: (ev) => (this.opts.keyFilter ? this.opts.keyFilter(ev) : ev), textFilter: (t) => (this.opts.textFilter ? this.opts.textFilter(t) : t), onTap: () => this.opts.onTap?.(), longPressMs: this.opts.longPressMs, slopPx: this.opts.slopPx, preeditStyle: { font: `${this.opts.fontSize ?? 14}px ${JSON.stringify(this.opts.fontFamily || 'monospace')}, monospace`, color: '#fff', background: 'rgba(0,0,0,0.8)' } });
       this.readyResolve();
     } else if (m.type === 'written') {
       for (const id of m.ids) { const p = this.pending.get(id); this.pending.delete(id); p?.resolve(); }
@@ -247,9 +247,9 @@ export class WorkerTerm {
    * Open sip's connection in a network worker: WebTransport first, then
    * WebSocket, reconnecting with backoff, as sip's xterm.js client does.
    * plan: { wsUrl, wtUrl, certHashUrl, wantsWebTransport, delayMs, factor,
-   * maxAttempts }. Output goes straight to the engine. onEvent gets
+   * maxAttempts, optionsTimeoutMs }. Output goes straight to the engine. onEvent gets
    * { ev: 'open', name } | { ev: 'retry', attempt, wait } | { ev: 'giveup' }
-   * | { ev: 'closed', error } | { ev: 'message', bytes } (any server message
+   * | { ev: 'closed', error } | { ev: 'nooptions' } | { ev: 'message', bytes } (any server message
    * other than output, type byte first), each after the output before it.
    * Terminal input then reaches onData, for the page to send with sipSend.
    * Resolves when the first connection opens; rejects when it fails.
@@ -260,7 +260,7 @@ export class WorkerTerm {
     const ch = new MessageChannel();
     const net = new Worker(this.opts.netWorkerUrl ?? new URL('./net-worker.js', import.meta.url), { type: 'module' });
     this.net = net;
-    this.worker.postMessage({ type: 'net', port: ch.port1, viaPage: true }, [ch.port1]);
+    this.worker.postMessage({ type: 'net', port: ch.port1, viaPage: true, optionsTimeoutMs: plan.optionsTimeoutMs }, [ch.port1]);
     return new Promise((resolve, reject) => {
       net.onmessage = ({ data: m }) => {
         if (m.type === 'result') return m.error ? reject(new Error(m.error)) : resolve(true);
